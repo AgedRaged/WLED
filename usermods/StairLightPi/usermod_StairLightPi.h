@@ -9,16 +9,16 @@ class UsermodStairLightPi : public Usermod {
   private:
     // --- Configuration parameters ---
     // Trigger inputs
-    int8_t  _topTriggerPin          = 22;
-    int8_t  _bottomTriggerPin       = 23;
+    int8_t  _topTriggerPin          = -1;
+    int8_t  _bottomTriggerPin       = -1;
     int8_t  _topTriggerActiveLevel  = 0;   // 0=LOW, 1=HIGH
     int8_t  _bottomTriggerActiveLevel = 0;
-    uint16_t _topDebounceMs         = 50;
-    uint16_t _bottomDebounceMs      = 50;
+    uint16_t _topTriggerDebounceMs         = 50;
+    uint16_t _bottomTriggerDebounceMs      = 50;
     bool    _extendReversePauseTimeOnTopTrigger = true;
     bool    _extendReversePauseTimeOnBtmTrigger = true;
     // LDR sensor
-    int8_t  _ldrPin                 = 34;
+    int8_t  _ldrPin                 = -1;
     uint16_t _lightLevelThreshold   = 175;
     uint16_t _lightLevelHystUp      = 50;
     uint16_t _lightLevelHystDn      = 50;
@@ -26,13 +26,13 @@ class UsermodStairLightPi : public Usermod {
     uint8_t  _lightLevelReadoutsPerSecond = 10;
     bool     _ldrInvert              = false;
     // Timing
-    uint16_t _pauseBetweenTwoStepsMS = 0;
+    uint16_t _pauseBetweenStepsMs = 0;
     uint16_t _reversePauseTimeMS    = 30000;
     uint8_t  _maxInterruptSeries    = 100;
     // Fade timing
     uint16_t _fadeUpTimeMs            = 300;
     uint16_t _fadeDownTimeMs          = 300;
-    uint16_t _fadeOffTimeMs           = 800;
+    uint16_t _fadeAmbientOnOffTimeMs           = 800;
     // Brightness levels
     uint8_t  _ambientLightLevel     = 8;
     uint8_t  _fullOnLevel           = 128;
@@ -115,7 +115,21 @@ class UsermodStairLightPi : public Usermod {
     }
 
     uint32_t makeColor(uint8_t brightness) {
-      uint32_t col = RGBW32(0, 0, 0, brightness);
+      uint32_t col;
+      if (strip.getSegmentsNum() > 0) {
+        col = strip.getSegment(0).colors[0];
+        uint8_t w = (col >> 24) & 0xFF;
+        uint8_t r = (col >> 16) & 0xFF;
+        uint8_t g = (col >> 8) & 0xFF;
+        uint8_t b = col & 0xFF;
+        w = (uint16_t(w) * brightness) / 255;
+        r = (uint16_t(r) * brightness) / 255;
+        g = (uint16_t(g) * brightness) / 255;
+        b = (uint16_t(b) * brightness) / 255;
+        col = RGBW32(r, g, b, w);
+      } else {
+        col = RGBW32(0, 0, 0, brightness);
+      }
       if (gammaCorrectCol) col = gamma32inv(col);
       return col;
     }
@@ -220,7 +234,7 @@ class UsermodStairLightPi : public Usermod {
 #endif
         }
         if (isTriggerActive(topRaw, _topTriggerActiveLevel == 1)) {
-          if (now - _topLastChange >= _topDebounceMs && !_topDebounced) {
+          if (now - _topLastChange >= _topTriggerDebounceMs && !_topDebounced) {
             _topDebounced = true;
             _topTriggerFired = true;
 #ifdef WLED_DEBUG
@@ -242,7 +256,7 @@ class UsermodStairLightPi : public Usermod {
 #endif
         }
         if (isTriggerActive(bottomRaw, _bottomTriggerActiveLevel == 1)) {
-          if (now - _bottomLastChange >= _bottomDebounceMs && !_bottomDebounced) {
+          if (now - _bottomLastChange >= _bottomTriggerDebounceMs && !_bottomDebounced) {
             _bottomDebounced = true;
             _bottomTriggerFired = true;
 #ifdef WLED_DEBUG
@@ -269,7 +283,7 @@ class UsermodStairLightPi : public Usermod {
         unsigned long elapsed = now - _fadeStart[s];
         uint16_t fadeDuration;
         if (_fadeFrom[s] == 0 || _fadeTarget[s] == 0) {
-          fadeDuration = _fadeOffTimeMs;
+          fadeDuration = _fadeAmbientOnOffTimeMs;
         } else {
           fadeDuration = (_fadeTarget[s] > _fadeFrom[s]) ? _fadeUpTimeMs : _fadeDownTimeMs;
         }
@@ -362,7 +376,7 @@ class UsermodStairLightPi : public Usermod {
             _stepStartTime = now;
           }
           if (_currentStep < int(_numSteps)) {
-            if (now - _stepStartTime >= _pauseBetweenTwoStepsMS) {
+            if (now - _stepStartTime >= _pauseBetweenStepsMs) {
               fadeStep(uint8_t(_currentStep), _fullOnLevel);
               _currentStep++;
               _stepStartTime = now;
@@ -428,7 +442,7 @@ class UsermodStairLightPi : public Usermod {
             _stepStartTime = now;
           }
           if (_currentStep >= 0) {
-            if (now - _stepStartTime >= _pauseBetweenTwoStepsMS) {
+            if (now - _stepStartTime >= _pauseBetweenStepsMs) {
               fadeStep(uint8_t(_currentStep), _fullOnLevel);
               _currentStep--;
               _stepStartTime = now;
@@ -621,8 +635,8 @@ class UsermodStairLightPi : public Usermod {
       trigger[F("BottomTriggerpin")] = _bottomTriggerPin;
       trigger[F("TopTriggerActiveLevel")] = _topTriggerActiveLevel;
       trigger[F("BottomTriggerActiveLevel")] = _bottomTriggerActiveLevel;
-      trigger[F("TopDebounceMs")] = _topDebounceMs;
-      trigger[F("BottomDebounceMs")] = _bottomDebounceMs;
+      trigger[F("TopTriggerDebounceMs")] = _topTriggerDebounceMs;
+      trigger[F("BottomTriggerDebounceMs")] = _bottomTriggerDebounceMs;
       trigger[F("ExtendReversePauseTimeOnTopTrigger")] = _extendReversePauseTimeOnTopTrigger;
       trigger[F("ExtendReversePauseTimeOnBtmTrigger")] = _extendReversePauseTimeOnBtmTrigger;
 
@@ -636,12 +650,12 @@ class UsermodStairLightPi : public Usermod {
       ldr[F("LDRinvert")] = _ldrInvert;
 
       JsonObject timing = top.createNestedObject(F("Timing"));
-      timing[F("PauseBetweenTwoStepsMS")] = _pauseBetweenTwoStepsMS;
+      timing[F("PauseBetweenStepsMs")] = _pauseBetweenStepsMs;
       timing[F("ReversePauseTimeMS")] = _reversePauseTimeMS;
       timing[F("MaxInterruptSeries")] = _maxInterruptSeries;
       timing[F("FadeUpTimeMs")] = _fadeUpTimeMs;
       timing[F("FadeDownTimeMs")] = _fadeDownTimeMs;
-      timing[F("FadeOffTimeMs")] = _fadeOffTimeMs;
+      timing[F("FadeAmbientOnOffTimeMs")] = _fadeAmbientOnOffTimeMs;
 
       JsonObject brightness = top.createNestedObject(F("Brightness"));
       brightness[F("AmbientLightLevel")] = _ambientLightLevel;
@@ -660,33 +674,38 @@ class UsermodStairLightPi : public Usermod {
 
       JsonObject trigger = top[F("Trigger")];
       configComplete &= !trigger.isNull();
-      configComplete &= getJsonValue(trigger[F("TopTriggerpin")], _topTriggerPin, 22);
-      configComplete &= getJsonValue(trigger[F("BottomTriggerpin")], _bottomTriggerPin, 23);
+      configComplete &= getJsonValue(trigger[F("TopTriggerpin")], _topTriggerPin, -1);
+      configComplete &= getJsonValue(trigger[F("BottomTriggerpin")], _bottomTriggerPin, -1);
       configComplete &= getJsonValue(trigger[F("TopTriggerActiveLevel")], _topTriggerActiveLevel, 0);
       configComplete &= getJsonValue(trigger[F("BottomTriggerActiveLevel")], _bottomTriggerActiveLevel, 0);
-      configComplete &= getJsonValue(trigger[F("TopDebounceMs")], _topDebounceMs, 50);
-      configComplete &= getJsonValue(trigger[F("BottomDebounceMs")], _bottomDebounceMs, 50);
+      configComplete &= getJsonValue(trigger[F("TopTriggerDebounceMs")], _topTriggerDebounceMs, 50);
+      configComplete &= getJsonValue(trigger[F("BottomTriggerDebounceMs")], _bottomTriggerDebounceMs, 50);
       configComplete &= getJsonValue(trigger[F("ExtendReversePauseTimeOnTopTrigger")], _extendReversePauseTimeOnTopTrigger, true);
       configComplete &= getJsonValue(trigger[F("ExtendReversePauseTimeOnBtmTrigger")], _extendReversePauseTimeOnBtmTrigger, true);
 
       JsonObject ldr = top[F("LDR Sensor")];
       configComplete &= !ldr.isNull();
-      configComplete &= getJsonValue(ldr[F("Ldrpin")], _ldrPin, 34);
+      configComplete &= getJsonValue(ldr[F("Ldrpin")], _ldrPin, -1);
       configComplete &= getJsonValue(ldr[F("LightLevelThreshold")], _lightLevelThreshold, 175);
+      _lightLevelThreshold = constrain(_lightLevelThreshold, 0, 4095);
       configComplete &= getJsonValue(ldr[F("LightLevelHystUp")], _lightLevelHystUp, 50);
+      _lightLevelHystUp = constrain(_lightLevelHystUp, 0, 4095);
       configComplete &= getJsonValue(ldr[F("LightLevelHystDn")], _lightLevelHystDn, 50);
+      _lightLevelHystDn = constrain(_lightLevelHystDn, 0, 4095);
       configComplete &= getJsonValue(ldr[F("LightLevelStableBufLen")], _lightLevelStableBufLen, 30);
+      _lightLevelStableBufLen = constrain(_lightLevelStableBufLen, 1, 32);
       configComplete &= getJsonValue(ldr[F("LightLevelReadoutsPerSecond")], _lightLevelReadoutsPerSecond, 10);
+      _lightLevelReadoutsPerSecond = constrain(_lightLevelReadoutsPerSecond, 1, 100);
       configComplete &= getJsonValue(ldr[F("LDRinvert")], _ldrInvert, false);
 
       JsonObject timing = top[F("Timing")];
       configComplete &= !timing.isNull();
-      configComplete &= getJsonValue(timing[F("PauseBetweenTwoStepsMS")], _pauseBetweenTwoStepsMS, 0);
+      configComplete &= getJsonValue(timing[F("PauseBetweenStepsMs")], _pauseBetweenStepsMs, 0);
       configComplete &= getJsonValue(timing[F("ReversePauseTimeMS")], _reversePauseTimeMS, 30000);
       configComplete &= getJsonValue(timing[F("MaxInterruptSeries")], _maxInterruptSeries, 100);
       configComplete &= getJsonValue(timing[F("FadeUpTimeMs")], _fadeUpTimeMs, 300);
       configComplete &= getJsonValue(timing[F("FadeDownTimeMs")], _fadeDownTimeMs, 300);
-      configComplete &= getJsonValue(timing[F("FadeOffTimeMs")], _fadeOffTimeMs, 800);
+      configComplete &= getJsonValue(timing[F("FadeAmbientOnOffTimeMs")], _fadeAmbientOnOffTimeMs, 800);
 
       JsonObject brightness = top[F("Brightness")];
       configComplete &= !brightness.isNull();
@@ -732,6 +751,12 @@ class UsermodStairLightPi : public Usermod {
 
     void appendConfigData(Print& uiScript) override {
       uiScript.print(F("ux='StairLightPi';"));
+      uiScript.print(F("dd=addDropdown(ux,'Trigger:TopTriggerActiveLevel');"));
+      uiScript.print(F("addOption(dd,'LOW',0);"));
+      uiScript.print(F("addOption(dd,'HIGH',1);"));
+      uiScript.print(F("dd=addDropdown(ux,'Trigger:BottomTriggerActiveLevel');"));
+      uiScript.print(F("addOption(dd,'LOW',0);"));
+      uiScript.print(F("addOption(dd,'HIGH',1);"));
       uiScript.print(F("validateConfig=function(){return true;};"));
     }
 
