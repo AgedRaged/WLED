@@ -1,0 +1,5 @@
+{
+  "name": "StairLightPi",
+  "build": { "libArchive": false },
+  "dependencies": {}
+}
