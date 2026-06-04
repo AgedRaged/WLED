@@ -53,6 +53,7 @@ class UsermodStairLightPi : public Usermod {
     unsigned long _lastLoop         = 0;
     bool          enabled           = true;
     bool          _initDone         = false;
+    bool          _wasEnabled       = true;
 
     // LDR sensor
     unsigned long _lastLdrRead      = 0;
@@ -156,6 +157,23 @@ class UsermodStairLightPi : public Usermod {
     void clearAll() {
       writeAllPixels(RGBW32(0, 0, 0, 0));
       strip.show();
+    }
+
+    void resetStateMachine() {
+      for (uint8_t s = 0; s < 32; s++) {
+        _fadeBrightness[s] = 0;
+        _fadeTarget[s] = 0;
+        _fadeFrom[s] = 0;
+        _fadeStart[s] = 0;
+      }
+      _interruptCount = 0;
+      _currentStep = -1;
+      _stepStartTime = 0;
+      _allLitTime = 0;
+      _topTriggerFired = false;
+      _bottomTriggerFired = false;
+      _state = ST_INIT;
+      _stateStart = millis();
     }
 
     void scanSegments() {
@@ -549,7 +567,15 @@ class UsermodStairLightPi : public Usermod {
     }
 
     void loop() override {
-      if (!enabled || strip.isUpdating()) return;
+      if (!enabled) {
+        _wasEnabled = false;
+        return;
+      }
+      if (strip.isUpdating()) return;
+      if (!_wasEnabled) {
+        resetStateMachine();
+        _wasEnabled = true;
+      }
 
       unsigned long now = millis();
       if (now - _lastLoop < 20) return;
