@@ -17,6 +17,8 @@ class UsermodStairLightPi : public Usermod {
     uint16_t _bottomTriggerDebounceMs      = 50;
     bool    _extendReversePauseTimeOnTopTrigger = true;
     bool    _extendReversePauseTimeOnBtmTrigger = true;
+    bool    _topEnablePull          = true;
+    bool    _bottomEnablePull       = true;
     // LDR sensor
     int8_t  _ldrPin                 = -1;
     uint16_t _lightLevelThreshold   = 175;
@@ -105,10 +107,19 @@ class UsermodStairLightPi : public Usermod {
     bool   _debugLoopPrevStable    = false;
     bool   _debugLoopPrevTopFired  = false;
     bool   _debugLoopPrevBotFired  = false;
+    unsigned long _debugLastDump   = 0;
+    unsigned long _debugLoopCount  = 0;
+    bool   _debugTopWasActive      = false;
+    bool   _debugBotWasActive      = false;
 #endif
 
     bool isTriggerActive(bool rawLevel, bool activeLevelHigh) {
       return activeLevelHigh ? rawLevel : !rawLevel;
+    }
+
+    uint8_t triggerPinMode(int8_t activeLevel, bool usePull) {
+      if (!usePull) return INPUT;
+      return activeLevel == 1 ? INPUT_PULLDOWN : INPUT_PULLUP;
     }
 
     uint16_t scaleBrightness(uint8_t level) {
@@ -245,21 +256,36 @@ class UsermodStairLightPi : public Usermod {
       if (_topTriggerPin >= 0) {
         bool topRaw = digitalRead(_topTriggerPin) == HIGH;
         if (topRaw != _topLastRaw) {
+          bool oldRaw = _topLastRaw;
+          unsigned long stableFor = now - _topLastChange;
           _topLastChange = now;
           _topLastRaw = topRaw;
 #ifdef WLED_DEBUG
-          DEBUG_PRINTF("[StairLightPi] Trigger TOP raw changed: %d\n", topRaw);
+          DEBUG_PRINTF("[StairLightPi] Trigger TOP %s (was %s, stable=%lums)\n",
+            topRaw ? "HIGH" : "LOW", oldRaw ? "HIGH" : "LOW", stableFor);
 #endif
+          if (_topDebounced) {
+#ifdef WLED_DEBUG
+            DEBUG_PRINTLN(F("[StairLightPi] Trigger TOP debounce reset (pin changed before fire)"));
+#endif
+            _topDebounced = false;
+          }
         }
         if (isTriggerActive(topRaw, _topTriggerActiveLevel == 1)) {
           if (now - _topLastChange >= _topTriggerDebounceMs && !_topDebounced) {
             _topDebounced = true;
             _topTriggerFired = true;
 #ifdef WLED_DEBUG
-            DEBUG_PRINTLN(F("[StairLightPi] Trigger TOP fired"));
+            DEBUG_PRINTF("[StairLightPi] Trigger TOP fired (raw=%d, active for %lums)\n",
+              topRaw, now - _topLastChange);
 #endif
           }
         } else {
+          if (_topDebounced) {
+#ifdef WLED_DEBUG
+            DEBUG_PRINTLN(F("[StairLightPi] Trigger TOP debounce reset (inactive)"));
+#endif
+          }
           _topDebounced = false;
         }
       }
@@ -267,21 +293,36 @@ class UsermodStairLightPi : public Usermod {
       if (_bottomTriggerPin >= 0) {
         bool bottomRaw = digitalRead(_bottomTriggerPin) == HIGH;
         if (bottomRaw != _bottomLastRaw) {
+          bool oldRaw = _bottomLastRaw;
+          unsigned long stableFor = now - _bottomLastChange;
           _bottomLastChange = now;
           _bottomLastRaw = bottomRaw;
 #ifdef WLED_DEBUG
-          DEBUG_PRINTF("[StairLightPi] Trigger BOTTOM raw changed: %d\n", bottomRaw);
+          DEBUG_PRINTF("[StairLightPi] Trigger BOTTOM %s (was %s, stable=%lums)\n",
+            bottomRaw ? "HIGH" : "LOW", oldRaw ? "HIGH" : "LOW", stableFor);
 #endif
+          if (_bottomDebounced) {
+#ifdef WLED_DEBUG
+            DEBUG_PRINTLN(F("[StairLightPi] Trigger BOTTOM debounce reset (pin changed before fire)"));
+#endif
+            _bottomDebounced = false;
+          }
         }
         if (isTriggerActive(bottomRaw, _bottomTriggerActiveLevel == 1)) {
           if (now - _bottomLastChange >= _bottomTriggerDebounceMs && !_bottomDebounced) {
             _bottomDebounced = true;
             _bottomTriggerFired = true;
 #ifdef WLED_DEBUG
-            DEBUG_PRINTLN(F("[StairLightPi] Trigger BOTTOM fired"));
+            DEBUG_PRINTF("[StairLightPi] Trigger BOTTOM fired (raw=%d, active for %lums)\n",
+              bottomRaw, now - _bottomLastChange);
 #endif
           }
         } else {
+          if (_bottomDebounced) {
+#ifdef WLED_DEBUG
+            DEBUG_PRINTLN(F("[StairLightPi] Trigger BOTTOM debounce reset (inactive)"));
+#endif
+          }
           _bottomDebounced = false;
         }
       }
@@ -350,6 +391,12 @@ class UsermodStairLightPi : public Usermod {
               fadeStep(s, _ambientLightLevel);
             }
           }
+#ifdef WLED_DEBUG
+          if ((_topTriggerFired || _bottomTriggerFired) && (!_isDark || !_isStable)) {
+            DEBUG_PRINTF("[StairLightPi] ST_IDLE: trigger ignored topF=%d botF=%d dark=%d stable=%d\n",
+              _topTriggerFired, _bottomTriggerFired, _isDark, _isStable);
+          }
+#endif
           break;
         }
 
@@ -362,6 +409,14 @@ class UsermodStairLightPi : public Usermod {
               fadeStep(s, _lightOffLevel);
             }
             break;
+          }
+          if (_topTriggerFired || _bottomTriggerFired) {
+#ifdef WLED_DEBUG
+            if (!_isDark || !_isStable) {
+              DEBUG_PRINTF("[StairLightPi] ST_DARK: trigger suppressed topF=%d botF=%d dark=%d stable=%d\n",
+                _topTriggerFired, _bottomTriggerFired, _isDark, _isStable);
+            }
+#endif
           }
           if (_topTriggerFired && _isDark && _isStable) {
             _topTriggerFired = false;
@@ -542,14 +597,14 @@ class UsermodStairLightPi : public Usermod {
     void setup() override {
       if (_topTriggerPin >= 0) {
         if (PinManager::allocatePin(_topTriggerPin, false, PinOwner::UM_StairLightPi)) {
-          pinMode(_topTriggerPin, _topTriggerActiveLevel == 1 ? INPUT_PULLDOWN : INPUT_PULLUP);
+          pinMode(_topTriggerPin, triggerPinMode(_topTriggerActiveLevel, _topEnablePull));
         } else {
           _topTriggerPin = -1;
         }
       }
       if (_bottomTriggerPin >= 0) {
         if (PinManager::allocatePin(_bottomTriggerPin, false, PinOwner::UM_StairLightPi)) {
-          pinMode(_bottomTriggerPin, _bottomTriggerActiveLevel == 1 ? INPUT_PULLDOWN : INPUT_PULLUP);
+          pinMode(_bottomTriggerPin, triggerPinMode(_bottomTriggerActiveLevel, _bottomEnablePull));
         } else {
           _bottomTriggerPin = -1;
         }
@@ -564,6 +619,41 @@ class UsermodStairLightPi : public Usermod {
       _state = ST_INIT;
       _stateStart = millis();
       _initDone = true;
+
+#ifdef WLED_DEBUG
+      DEBUG_PRINTLN(F("[StairLightPi] === Setup ==="));
+      DEBUG_PRINTF("[StairLightPi] TopTriggerPin=%d mode=%s activeLevel=%d debounce=%u pull=%d\n",
+        _topTriggerPin,
+        _topTriggerPin >= 0 ? (_topEnablePull ? (_topTriggerActiveLevel == 1 ? "INPUT_PULLDOWN" : "INPUT_PULLUP") : "INPUT") : "disabled",
+        _topTriggerActiveLevel, _topTriggerDebounceMs, _topEnablePull);
+      DEBUG_PRINTF("[StairLightPi] BottomTriggerPin=%d mode=%s activeLevel=%d debounce=%u pull=%d\n",
+        _bottomTriggerPin,
+        _bottomTriggerPin >= 0 ? (_bottomEnablePull ? (_bottomTriggerActiveLevel == 1 ? "INPUT_PULLDOWN" : "INPUT_PULLUP") : "INPUT") : "disabled",
+        _bottomTriggerActiveLevel, _bottomTriggerDebounceMs, _bottomEnablePull);
+      DEBUG_PRINTF("[StairLightPi] LdrPin=%d threshold=%u hystUp=%u hystDn=%u invert=%d\n",
+        _ldrPin, _lightLevelThreshold, _lightLevelHystUp, _lightLevelHystDn, _ldrInvert);
+      DEBUG_PRINTF("[StairLightPi] Timing: pauseBetweenSteps=%u reversePause=%u maxInterrupt=%u\n",
+        _pauseBetweenStepsMs, _reversePauseTimeMS, _maxInterruptSeries);
+      DEBUG_PRINTF("[StairLightPi] Brightness: ambient=%u fullOn=%u off=%u\n",
+        _ambientLightLevel, _fullOnLevel, _lightOffLevel);
+      DEBUG_PRINTF("[StairLightPi] Segments: numSteps=%u\n", _numSteps);
+      if (_topTriggerPin >= 0) {
+        int v = digitalRead(_topTriggerPin);
+        DEBUG_PRINTF("[StairLightPi] Initial TOP raw=%d (%s) isTriggerActive=%d\n",
+          v, v == HIGH ? "HIGH" : "LOW",
+          isTriggerActive(v == HIGH, _topTriggerActiveLevel == 1));
+      }
+      if (_bottomTriggerPin >= 0) {
+        int v = digitalRead(_bottomTriggerPin);
+        DEBUG_PRINTF("[StairLightPi] Initial BOTTOM raw=%d (%s) isTriggerActive=%d\n",
+          v, v == HIGH ? "HIGH" : "LOW",
+          isTriggerActive(v == HIGH, _bottomTriggerActiveLevel == 1));
+      }
+      if (_ldrPin >= 0) {
+        DEBUG_PRINTF("[StairLightPi] Initial LDR raw=%d\n", analogRead(_ldrPin));
+      }
+      DEBUG_PRINTLN(F("[StairLightPi] === Setup done ==="));
+#endif
     }
 
     void loop() override {
@@ -571,7 +661,17 @@ class UsermodStairLightPi : public Usermod {
         _wasEnabled = false;
         return;
       }
-      if (strip.isUpdating()) return;
+      if (strip.isUpdating()) {
+#ifdef WLED_DEBUG
+        static unsigned long _debugLastSkip = 0;
+        unsigned long _nowSkip = millis();
+        if (_nowSkip - _debugLastSkip >= 5000) {
+          _debugLastSkip = _nowSkip;
+          DEBUG_PRINTLN(F("[StairLightPi] SKIP: strip.isUpdating() == true"));
+        }
+#endif
+        return;
+      }
       if (!_wasEnabled) {
         resetStateMachine();
         _wasEnabled = true;
@@ -590,6 +690,51 @@ class UsermodStairLightPi : public Usermod {
       processFades();
 
 #ifdef WLED_DEBUG
+      _debugLoopCount++;
+
+      // Periodischer Status-Dump alle 10s
+      if (now - _debugLastDump >= 10000) {
+        _debugLastDump = now;
+        bool topRaw = _topTriggerPin >= 0 ? (digitalRead(_topTriggerPin) == HIGH) : false;
+        bool botRaw = _bottomTriggerPin >= 0 ? (digitalRead(_bottomTriggerPin) == HIGH) : false;
+        bool topAct = isTriggerActive(topRaw, _topTriggerActiveLevel == 1);
+        bool botAct = isTriggerActive(botRaw, _bottomTriggerActiveLevel == 1);
+        DEBUG_PRINTF("[StairLightPi] DUMP: loops=%lu state=%d en=%d dark=%d stable=%d"
+          " top=%s/%d/%d bot=%s/%d/%d int=%d step=%d allLit=%lu ldr=%u\n",
+          _debugLoopCount, _state, enabled, _isDark, _isStable,
+          topRaw ? "HIGH" : "LOW", topAct, _topDebounced,
+          botRaw ? "HIGH" : "LOW", botAct, _bottomDebounced,
+          _interruptCount, _currentStep, _allLitTime ? (now - _allLitTime) : 0, _ldrSmoothed);
+        _debugLoopCount = 0;
+        _debugTopWasActive = topAct;
+        _debugBotWasActive = botAct;
+      }
+
+      // Logge wenn Trigger aktiv wird aber processed nicht feuert
+      unsigned long _debugNow = millis();  // frischer Timestamp für Debug
+      if (_topTriggerPin >= 0) {
+        bool topRaw = digitalRead(_topTriggerPin) == HIGH;
+        bool topAct = isTriggerActive(topRaw, _topTriggerActiveLevel == 1);
+        if (topAct && !_debugTopWasActive) {
+          _debugTopWasActive = true;
+          DEBUG_PRINTF("[StairLightPi] Trigger TOP active: raw=%d debounced=%d debTimer=%lu\n",
+            topRaw, _topDebounced, _debugNow - _topLastChange);
+        } else if (!topAct) {
+          _debugTopWasActive = false;
+        }
+      }
+      if (_bottomTriggerPin >= 0) {
+        bool botRaw = digitalRead(_bottomTriggerPin) == HIGH;
+        bool botAct = isTriggerActive(botRaw, _bottomTriggerActiveLevel == 1);
+        if (botAct && !_debugBotWasActive) {
+          _debugBotWasActive = true;
+          DEBUG_PRINTF("[StairLightPi] Trigger BOTTOM active: raw=%d debounced=%d debTimer=%lu\n",
+            botRaw, _bottomDebounced, _debugNow - _bottomLastChange);
+        } else if (!botAct) {
+          _debugBotWasActive = false;
+        }
+      }
+
       if (_state != _debugPrevState || enabled != _debugLoopPrevEnabled ||
           _isDark != _debugLoopPrevDark || _isStable != _debugLoopPrevStable ||
           _topTriggerFired != _debugLoopPrevTopFired || _bottomTriggerFired != _debugLoopPrevBotFired) {
@@ -665,6 +810,8 @@ class UsermodStairLightPi : public Usermod {
       trigger[F("BottomTriggerDebounceMs")] = _bottomTriggerDebounceMs;
       trigger[F("ExtendReversePauseTimeOnTopTrigger")] = _extendReversePauseTimeOnTopTrigger;
       trigger[F("ExtendReversePauseTimeOnBtmTrigger")] = _extendReversePauseTimeOnBtmTrigger;
+      trigger[F("TopEnablePull")] = _topEnablePull;
+      trigger[F("BottomEnablePull")] = _bottomEnablePull;
 
       JsonObject ldr = top.createNestedObject(F("LDR Sensor"));
       ldr[F("Ldrpin")] = _ldrPin;
@@ -695,7 +842,11 @@ class UsermodStairLightPi : public Usermod {
       configComplete &= getJsonValue(top[FPSTR(_enabled)], enabled, true);
 
       int8_t oldTopPin = _topTriggerPin;
+      int8_t oldTopActLevel = _topTriggerActiveLevel;
+      bool   oldTopPull = _topEnablePull;
       int8_t oldBottomPin = _bottomTriggerPin;
+      int8_t oldBotActLevel = _bottomTriggerActiveLevel;
+      bool   oldBotPull = _bottomEnablePull;
       int8_t oldLdrPin = _ldrPin;
 
       JsonObject trigger = top[F("Trigger")];
@@ -708,6 +859,8 @@ class UsermodStairLightPi : public Usermod {
       configComplete &= getJsonValue(trigger[F("BottomTriggerDebounceMs")], _bottomTriggerDebounceMs, 50);
       configComplete &= getJsonValue(trigger[F("ExtendReversePauseTimeOnTopTrigger")], _extendReversePauseTimeOnTopTrigger, true);
       configComplete &= getJsonValue(trigger[F("ExtendReversePauseTimeOnBtmTrigger")], _extendReversePauseTimeOnBtmTrigger, true);
+      configComplete &= getJsonValue(trigger[F("TopEnablePull")], _topEnablePull, true);
+      configComplete &= getJsonValue(trigger[F("BottomEnablePull")], _bottomEnablePull, true);
 
       JsonObject ldr = top[F("LDR Sensor")];
       configComplete &= !ldr.isNull();
@@ -740,21 +893,21 @@ class UsermodStairLightPi : public Usermod {
       configComplete &= getJsonValue(brightness[F("LightOffLevel")], _lightOffLevel, 0);
 
       if (_initDone) {
-        if (oldTopPin != _topTriggerPin) {
+        if (oldTopPin != _topTriggerPin || oldTopActLevel != _topTriggerActiveLevel || oldTopPull != _topEnablePull) {
           if (oldTopPin >= 0) PinManager::deallocatePin(oldTopPin, PinOwner::UM_StairLightPi);
           if (_topTriggerPin >= 0) {
             if (PinManager::allocatePin(_topTriggerPin, false, PinOwner::UM_StairLightPi)) {
-              pinMode(_topTriggerPin, _topTriggerActiveLevel == 1 ? INPUT_PULLDOWN : INPUT_PULLUP);
+              pinMode(_topTriggerPin, triggerPinMode(_topTriggerActiveLevel, _topEnablePull));
             } else {
               _topTriggerPin = -1;
             }
           }
         }
-        if (oldBottomPin != _bottomTriggerPin) {
+        if (oldBottomPin != _bottomTriggerPin || oldBotActLevel != _bottomTriggerActiveLevel || oldBotPull != _bottomEnablePull) {
           if (oldBottomPin >= 0) PinManager::deallocatePin(oldBottomPin, PinOwner::UM_StairLightPi);
           if (_bottomTriggerPin >= 0) {
             if (PinManager::allocatePin(_bottomTriggerPin, false, PinOwner::UM_StairLightPi)) {
-              pinMode(_bottomTriggerPin, _bottomTriggerActiveLevel == 1 ? INPUT_PULLDOWN : INPUT_PULLUP);
+              pinMode(_bottomTriggerPin, triggerPinMode(_bottomTriggerActiveLevel, _bottomEnablePull));
             } else {
               _bottomTriggerPin = -1;
             }
@@ -783,6 +936,12 @@ class UsermodStairLightPi : public Usermod {
       uiScript.print(F("dd=addDropdown(ux,'Trigger:BottomTriggerActiveLevel');"));
       uiScript.print(F("addOption(dd,'LOW',0);"));
       uiScript.print(F("addOption(dd,'HIGH',1);"));
+      uiScript.print(F("dd=addDropdown(ux,'Trigger:TopEnablePull');"));
+      uiScript.print(F("addOption(dd,'On',1);"));
+      uiScript.print(F("addOption(dd,'Off',0);"));
+      uiScript.print(F("dd=addDropdown(ux,'Trigger:BottomEnablePull');"));
+      uiScript.print(F("addOption(dd,'On',1);"));
+      uiScript.print(F("addOption(dd,'Off',0);"));
       uiScript.print(F("validateConfig=function(){return true;};"));
     }
 
